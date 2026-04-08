@@ -2,8 +2,81 @@
 # -*- coding: utf8 -*-
 import codecs
 import os
+import re
 
 from libs.constants import DEFAULT_ENCODING
+
+
+def find_data_yaml(start_dir):
+    """Walk up the directory tree from start_dir to find data.yaml."""
+    current = os.path.abspath(start_dir)
+    for _ in range(6):
+        candidate = os.path.join(current, 'data.yaml')
+        if os.path.isfile(candidate):
+            return candidate
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    return None
+
+
+def parse_names_from_yaml(yaml_path):
+    """Extract the names list from a data.yaml file.
+
+    Supports both list format:   names: ['a', 'b']
+    and block sequence format:   names:\n  - a\n  - b
+    Falls back to pyyaml if available.
+    """
+    try:
+        import yaml
+        with open(yaml_path, 'r', encoding='utf-8') as f:
+            data = yaml.safe_load(f)
+        names = data.get('names', [])
+        if isinstance(names, list):
+            return [str(n) for n in names]
+        if isinstance(names, dict):
+            return [str(names[k]) for k in sorted(names.keys())]
+        return []
+    except ImportError:
+        pass
+
+    # Simple fallback parser (no pyyaml)
+    with open(yaml_path, 'r', encoding='utf-8') as f:
+        content = f.read()
+
+    # Inline list: names: ['cat', 'dog']  or  names: [cat, dog]
+    m = re.search(r'^names\s*:\s*\[([^\]]+)\]', content, re.MULTILINE)
+    if m:
+        return [s.strip().strip("'\"") for s in m.group(1).split(',') if s.strip()]
+
+    # Block sequence:
+    # names:
+    #   - cat
+    #   - dog
+    m = re.search(r'^names\s*:\s*\n((?:[ \t]*-[ \t]+.+\n?)+)', content, re.MULTILINE)
+    if m:
+        return [re.sub(r'^[ \t]*-[ \t]+', '', line).strip().strip("'\"")
+                for line in m.group(1).splitlines() if line.strip()]
+
+    # Block dict:
+    # names:
+    #   0: cat
+    #   1: dog
+    m = re.search(r'^names\s*:\s*\n((?:[ \t]*\d+\s*:.+\n?)+)', content, re.MULTILINE)
+    if m:
+        pairs = []
+        for line in m.group(1).splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            colon = line.index(':')
+            idx = int(line[:colon].strip())
+            name = line[colon + 1:].strip().strip("'\"")
+            pairs.append((idx, name))
+        return [name for _, name in sorted(pairs)]
+
+    return []
 
 TXT_EXT = '.txt'
 ENCODE_METHOD = DEFAULT_ENCODING
@@ -86,16 +159,17 @@ class YoloReader:
         self.shapes = []
         self.file_path = file_path
 
-        if class_list_path is None:
-            dir_path = os.path.dirname(os.path.realpath(self.file_path))
-            self.class_list_path = os.path.join(dir_path, "classes.txt")
+        dir_path = os.path.dirname(os.path.realpath(self.file_path))
+
+        yaml_path = find_data_yaml(dir_path)
+        if yaml_path is not None:
+            self.class_list_path = yaml_path
+            self.classes = parse_names_from_yaml(yaml_path)
+            print('YoloReader: loaded classes from {}'.format(yaml_path))
         else:
-            self.class_list_path = class_list_path
-
-        # print (file_path, self.class_list_path)
-
-        classes_file = open(self.class_list_path, 'r')
-        self.classes = classes_file.read().strip('\n').split('\n')
+            raise FileNotFoundError(
+                'data.yaml not found in {} or any parent directory'.format(dir_path)
+            )
 
         # print (self.classes)
 
@@ -119,7 +193,11 @@ class YoloReader:
         self.shapes.append((label, points, None, None, difficult))
 
     def yolo_line_to_shape(self, class_index, x_center, y_center, w, h):
-        label = self.classes[int(class_index)]
+        idx = int(class_index)
+        if idx >= len(self.classes):
+            label = str(idx)
+        else:
+            label = self.classes[idx]
 
         x_min = max(float(x_center) - float(w) / 2, 0)
         x_max = min(float(x_center) + float(w) / 2, 1)

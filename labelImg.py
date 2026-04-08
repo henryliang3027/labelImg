@@ -1178,7 +1178,7 @@ class MainWindow(QMainWindow, WindowMixin):
         return '[{} / {}]'.format(self.cur_img_idx + 1, self.img_count)
 
     def show_bounding_box_from_annotation_file(self, file_path):
-        if self.default_save_dir is not None:
+        if self.default_save_dir is not None and file_path is not None:
             basename = os.path.basename(os.path.splitext(file_path)[0])
             xml_path = os.path.join(self.default_save_dir, basename + XML_EXT)
             txt_path = os.path.join(self.default_save_dir, basename + TXT_EXT)
@@ -1194,7 +1194,7 @@ class MainWindow(QMainWindow, WindowMixin):
             elif os.path.isfile(json_path):
                 self.load_create_ml_json_by_filename(json_path, file_path)
 
-        else:
+        elif file_path is not None:
             xml_path = os.path.splitext(file_path)[0] + XML_EXT
             txt_path = os.path.splitext(file_path)[0] + TXT_EXT
             json_path = os.path.splitext(file_path)[0] + JSON_EXT
@@ -1356,10 +1356,39 @@ class MainWindow(QMainWindow, WindowMixin):
         else:
             target_dir_path = ustr(default_open_dir_path)
         self.last_open_dir = target_dir_path
+
+        # Auto-detect Ultralytics YOLO project structure BEFORE loading images
+        # so that load_file uses the correct save dir on first load.
+        # <dataset_root>/images/train  →  save to <dataset_root>/labels/train
+        split = os.path.basename(target_dir_path)          # e.g. "train" or "val"
+        images_dir = os.path.dirname(target_dir_path)      # e.g. "<root>/images"
+        dataset_root = os.path.dirname(images_dir)         # e.g. "<root>"
+        yaml_path = os.path.join(dataset_root, 'data.yaml')
+
+        if (os.path.basename(images_dir) == 'images' and os.path.isfile(yaml_path)):
+            labels_dir = os.path.join(dataset_root, 'labels', split)
+            os.makedirs(labels_dir, exist_ok=True)
+            self.default_save_dir = labels_dir
+            self._load_classes_from_yaml(yaml_path)
+            print('YOLO project detected. Labels dir: {}, yaml: {}'.format(labels_dir, yaml_path))
+        else:
+            self.default_save_dir = target_dir_path
+
         self.import_dir_images(target_dir_path)
-        self.default_save_dir = target_dir_path
-        if self.file_path:
-            self.show_bounding_box_from_annotation_file(file_path=self.file_path)
+
+    def _load_classes_from_yaml(self, yaml_path):
+        from libs.yolo_io import parse_names_from_yaml
+        names = parse_names_from_yaml(yaml_path)
+        if not names:
+            return
+        self.label_hist = names
+        # Refresh label dialog
+        self.label_dialog = LabelDialog(parent=self, list_item=self.label_hist)
+        # Refresh default label combo box
+        self.default_label_combo_box.cb.clear()
+        self.default_label_combo_box.cb.addItems(self.label_hist)
+        self.default_label = self.label_hist[0]
+        print('Loaded {} classes from {}'.format(len(names), yaml_path))
 
     def import_dir_images(self, dir_path):
         if not self.may_continue() or not dir_path:
